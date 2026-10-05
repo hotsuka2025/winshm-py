@@ -95,7 +95,7 @@ The WIN text format consists of time information followed by sample data for eac
 When creating a new shared memory segment, its size can be specified:
 
 ```bash
-cat waveform.txt | python pyshmin.py --shm-key 15 --shm-size 1048576
+cat waveform.txt | python pyshmin.py --shm-key 15 --shm-size 10
 ```
 
 #### `pyshmout` — Read WIN data from shared memory
@@ -171,7 +171,7 @@ Subscriber example:
 ```bash
 python win_shm_mqtt_sub.py \
     --shm-key 16 \
-    --shm-size 1024 \
+    --shm-size 20 \
     --broker 192.168.1.100 \
     --port 1883 \
     --topic win/15/raw
