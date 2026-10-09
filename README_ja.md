@@ -38,6 +38,7 @@ WINシステムは、日本の地震観測網において長年標準的に利�
 - `win_shm_mqtt_sub.py`: MQTTトピックを購読し、受信したWINブロックを共有メモリへ書き込みます。
 - `win_shm_recorder.py`: 共有メモリからWINブロックを読み出し、分単位のWINファイルとして保存します。
 - `win_file.py`: レコーダーが使用するWINファイル書き込みユーティリティ。
+- `win_shm_obspy.py`: 共有メモリからWINブロックを読み出し、ObsPyのStreamに取り込んで処理するサンプルプログラム。
 
 MQTT通信とファイル保存のユーティリティは、共有メモリのコア実装とは分離しています。主に実験、動作確認、データ経路の例示を目的としています。
 
@@ -70,6 +71,63 @@ from win_shm_writer import WinShmWriter
 writer = WinShmWriter(shm_id=1)
 writer.write_packet(raw_packet_bytes)
 ```
+
+### ObsPy との連携
+
+`winshm-py` では、WIN共有メモリから読み出した波形データを [ObsPy](https://www.obspy.org/) の `Trace` および `Stream` オブジェクトに変換し、波形処理に利用できます。
+
+ObsPy がインストールされていない場合は、次のコマンドでインストールしてください。
+
+```bash
+pip install obspy
+```
+
+#### 使用例：WINデータをObsPy Streamに読み込む
+
+```python
+from obspy import Stream, Trace, UTCDateTime
+from win_shm_reader import WinShmReader
+
+SHM_KEY = 15
+CHANNELS = {0x0101, 0x0102}  # 読み込むWINチャンネルID
+
+with WinShmReader(
+    key=SHM_KEY,
+    peek=True,
+    target_channels=CHANNELS,
+) as reader:
+
+    for block in reader.iter_blocks():
+        stream = Stream()
+
+        for channel in block.channels:
+            trace = Trace(data=channel.samples.copy())
+
+            trace.stats.starttime = UTCDateTime(block.timestamp)
+            trace.stats.sampling_rate = channel.sample_rate
+
+            # 元のWINチャンネルIDを保持する
+            trace.stats.win_channel_id = channel.channel_id
+
+            stream.append(trace)
+
+        print(stream)
+
+        # ここからObsPyによる波形処理が可能
+        # stream.detrend("demean")
+        # stream.filter("bandpass", freqmin=1.0, freqmax=10.0)
+```
+
+この例では、受信したWINブロックごとにObsPyの `Stream` を作成します。各チャンネルのデータは `Trace` に変換され、WINデータの時刻とサンプリング周波数が設定されます。また、元のWINチャンネルIDは `trace.stats.win_channel_id` に保持されます。
+
+生成した `Stream` は、フィルタ処理、リサンプリング、波形表示など、ObsPyが提供する各種波形処理に利用できます。
+
+**注意事項：**
+
+- `SHM_KEY` と `CHANNELS` は、使用する共有メモリキーとチャンネルIDに合わせて変更してください。
+- この例では `peek=True` を指定し、共有メモリの読み出しポインタを更新せずに読み出します。複数の読み出しプロセスを使用する場合は、リーダーの動作とオプションを確認してください。
+- `trace.stats.starttime` に設定する際は、WINの時刻がどのタイムゾーンで表現されているかに注意してください。`UTCDateTime` は、タイムゾーン情報のないPythonの `datetime` をUTCとして解釈します。
+- この例ではWINブロックごとに新しい `Stream` を作成します。連続波形処理を行う場合は、データをバッファリングし、時刻の欠落や重複、サンプリング周波数の変化を考慮する必要があります。
 
 ### コマンドラインツールの使用例
 

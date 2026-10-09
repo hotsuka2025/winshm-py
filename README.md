@@ -39,6 +39,7 @@ For experimental purposes, the repository also includes utilities for sending WI
 - `win_shm_mqtt_sub.py`: Subscribes to an MQTT topic and writes received WIN blocks to shared memory.
 - `win_shm_recorder.py`: Reads WIN blocks from shared memory and records them as minute-based WIN files.
 - `win_file.py`: WIN file writing utilities used by the recorder.
+- `win_shm_obspy.py`: A sample program that reads WIN blocks from shared memory, feeds them into an ObsPy Stream, and processes the waveform data.
 
 The MQTT and file-recording utilities are separated from the core shared-memory implementation. They are intended primarily for experiments, testing, and demonstrating example data paths.
 
@@ -71,6 +72,63 @@ from win_shm_writer import WinShmWriter
 writer = WinShmWriter(shm_id=1)
 writer.write_packet(raw_packet_bytes)
 ```
+
+### Using with ObsPy
+
+`winshm-py` can feed WIN waveform data directly into [ObsPy](https://www.obspy.org/). Each decoded WIN block contains a timestamp and one or more channels. These can be converted into ObsPy `Trace` objects and collected in a `Stream` for further processing.
+
+Install ObsPy if it is not already available:
+
+```bash
+pip install obspy
+```
+
+#### Example: Read WIN data into an ObsPy Stream
+
+```python
+from obspy import Stream, Trace, UTCDateTime
+from win_shm_reader import WinShmReader
+
+SHM_KEY = 15
+CHANNELS = {0x0101, 0x0102}  # WIN channel IDs to read
+
+with WinShmReader(
+    key=SHM_KEY,
+    peek=True,
+    target_channels=CHANNELS,
+) as reader:
+
+    for block in reader.iter_blocks():
+        stream = Stream()
+
+        for channel in block.channels:
+            trace = Trace(data=channel.samples.copy())
+
+            trace.stats.starttime = UTCDateTime(block.timestamp)
+            trace.stats.sampling_rate = channel.sample_rate
+
+            # Preserve the original WIN channel ID.
+            trace.stats.win_channel_id = channel.channel_id
+
+            stream.append(trace)
+
+        print(stream)
+
+        # Apply ObsPy processing here, for example:
+        # stream.detrend("demean")
+        # stream.filter("bandpass", freqmin=1.0, freqmax=10.0)
+```
+
+The example creates an ObsPy `Stream` for each incoming WIN block. Each channel is represented by a `Trace`, with its sampling rate and start time taken from the WIN data. The original WIN channel ID is preserved in `trace.stats.win_channel_id`.
+
+The resulting `Stream` can be used with ObsPy's waveform-processing functions, including filtering, resampling, plotting, and further analysis.
+
+**Notes:**
+
+- Replace `SHM_KEY` and `CHANNELS` with the shared-memory key and channel IDs used in your system.
+- The example uses `peek=True` to avoid updating the shared-memory read pointer. See the reader implementation and its options when choosing settings for concurrent readers.
+- Ensure that the WIN timestamp is interpreted in the correct time zone when assigning `trace.stats.starttime`. `UTCDateTime` interprets a naive Python `datetime` as UTC.
+- This example creates a new `Stream` for each block. For continuous processing, maintain a buffer and append incoming data while accounting for gaps, overlaps, and sampling-rate changes.
 
 ### Command-line examples
 
