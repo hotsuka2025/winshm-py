@@ -17,7 +17,7 @@ For experimental purposes, the repository also includes utilities for sending WI
 
 ## Key Features
 
-- **Pure Python Implementation**: Interacts directly with Linux shared memory (IPC) without C dependencies or wrapper scripts.
+- **Standard Python Implementation**: Communicates directly with Linux shared memory (IPC) without existing WIN binary dependencies or wrapper scripts.
 - **Bi-directional Shared Memory I/O**: Supports both reading (`win_shm_reader.py` / `pyshmin.py`) and writing (`win_shm_writer.py` / `pyshmout.py`) WIN format data packets.
 - **Low-Latency IPC**: Can be used for real-time waveform streaming and evaluation environments for AI phase-picking models.
 - **Compatibility with the Original WIN-System**: Supports the shared memory structures and packet format of the original WIN-System.
