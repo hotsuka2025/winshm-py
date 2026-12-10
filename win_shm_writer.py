@@ -18,6 +18,8 @@ from win_shm_common import (
     _ShmHeader,
     get_libc,
     get_shm_segsz,
+    NATIVE_SHM_STRUCT_SIZE,
+    MAX_REMAIN_SHM,
 )
 
 
@@ -132,14 +134,16 @@ class WinShmWriter:
         #
         # native WIN の shm_init() では、この領域の一部を
         # logical ring capacity (pl) の先に残している。
+
+        # Pythonオリジナル実装はこちら
         phys_len = seg_size - header_size
+        #fill_ratio = max(0.1, min(1.0, float(self.shm_config.logical_fill_ratio)),)
+        #ring_capacity = int(phys_len * fill_ratio)
 
-        fill_ratio = max(
-            0.1,
-            min(1.0, float(self.shm_config.logical_fill_ratio)),
-        )
-
-        ring_capacity = int(phys_len * fill_ratio)
+        # Native WIN の考えではこちら
+        remain = (seg_size - NATIVE_SHM_STRUCT_SIZE) // 10
+        remain = min(remain, MAX_REMAIN_SHM)
+        ring_capacity = seg_size - NATIVE_SHM_STRUCT_SIZE - remain
 
         if ring_capacity <= 0:
             raise RuntimeError("invalid shm ring capacity")
@@ -167,23 +171,32 @@ class WinShmWriter:
             )
 
             hdr.write_pointer = 0
-            hdr.read_pointer = 0
+            #hdr.latest_pointer = 0
+            hdr.latest_pointer = ctypes.c_ulong(-1).value
             hdr.sequence_counter = 0
             hdr.ring_capacity = ring_capacity
 
             return
 
         # 既存SHMの場合も、このPython実装が管理する
-        # logical capacityを設定する。
-        hdr.ring_capacity = ring_capacity
+        # logical capacityを設定する。→ これは良くない
+        # hdr.ring_capacity = ring_capacity
 
         if self.shm_config.repair_header:
 
+            existing_capacity = int(hdr.ring_capacity)
+
+            if not (0 < existing_capacity <= phys_len):
+                raise RuntimeError(
+                    "invalid existing ring capacity: "
+                    f"{existing_capacity} (payload={phys_len})"
+                )
             # native WIN の p は pl を越えた状態で保持されない。
             # p == pl は許容される。
             if (
                 hdr.write_pointer < 0
-                or hdr.write_pointer > ring_capacity
+                #or hdr.write_pointer > ring_capacity
+                or hdr.write_pointer > existing_capacity
             ):
                 sys.stderr.write(
                     "[win_shm_writer] WARNING: "
@@ -204,9 +217,10 @@ class WinShmWriter:
                 )
 
                 hdr.write_pointer = 0
-                hdr.read_pointer = 0
+                #hdr.latest_pointer = 0
+                hdr.latest_pointer = ctypes.c_ulong(-1).value
                 hdr.sequence_counter = 0
-                hdr.ring_capacity = ring_capacity
+                #hdr.ring_capacity = ring_capacity
 
     def write_block(self, block: bytes) -> None:
         """
@@ -294,34 +308,28 @@ class WinShmWriter:
                 )
 
         # ------------------------------------------------------------
+        # Physical boundary check, old implementation
+        # ------------------------------------------------------------
+        #physical_end = write_pointer + block_len
+        # 物理payloadの末端を越える場合は、
+        # データ破壊を避けるためエラーにする。
+        #if physical_end > payload_max:
+        #    raise RuntimeError(
+        #        "WIN block would exceed physical SHM payload: "
+        #        f"write_pointer={write_pointer}, "
+        #        f"block_len={block_len}, "
+        #        f"physical_end={physical_end}, "
+        #        f"payload_max={payload_max}, "
+        #        f"ring_capacity={ring_capacity}"
+        #    )
+
+        # ------------------------------------------------------------
         # Physical boundary check
         # ------------------------------------------------------------
 
-        physical_end = write_pointer + block_len
-
-        # ここで0へリセットしてはいけない。
-        #
-        # native WINでは
-        #
-        #     memcpy(p, block, block_len)
-        #
-        #     if (p > pl)
-        #         p = d;
-        #
-        # なので、plを越えること自体は正常。
-        #
-        # ただし、物理payloadの末端を越える場合は、
-        # native WINと同じ一括書き込みができないため、
-        # データ破壊を避けるためエラーにする。
-        if physical_end > payload_max:
-            raise RuntimeError(
-                "WIN block would exceed physical SHM payload: "
-                f"write_pointer={write_pointer}, "
-                f"block_len={block_len}, "
-                f"physical_end={physical_end}, "
-                f"payload_max={payload_max}, "
-                f"ring_capacity={ring_capacity}"
-            )
+        # 物理終端を越える場合は、ブロック全体を先頭から書く
+        if write_pointer + block_len > payload_max:
+            write_pointer = 0
 
         # ------------------------------------------------------------
         # Complete block write
@@ -337,7 +345,7 @@ class WinShmWriter:
         # ------------------------------------------------------------
         # Native WIN compatible pointer update
         # ------------------------------------------------------------
-        hdr.read_pointer = write_pointer         # UPDATE: native WIN semantics
+        hdr.latest_pointer = write_pointer         # UPDATE: native WIN semantics
         next_pointer = write_pointer + block_len
 
         # native WIN:

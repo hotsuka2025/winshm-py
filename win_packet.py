@@ -174,7 +174,8 @@ def build_block(
 
     out = bytearray(struct.pack(">I", block_size))
     if with_tow:
-        tow = int(time.mktime(timestamp.timetuple())) - time_offset
+        # tow = int(time.mktime(timestamp.timetuple())) - time_offset # simulation
+        tow = int(time.time()) - time_offset
         out += struct.pack(">I", tow & 0xFFFFFFFF)
     out += body
     if add_eob_size:

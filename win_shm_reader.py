@@ -19,7 +19,7 @@ from win_packet import (
     parse_time_header,
 )
 from win_shm_common import (
-    INVALID_READ_POINTERS,
+    INVALID_LATEST_POINTERS,
     SHM_RDONLY,
     UINT64_MASK,
     _ShmHeader,
@@ -73,7 +73,6 @@ def physical_read(base_addr: int, payload_max: int, pos: int, n: int) -> bytes:
 @dataclass
 class WinShmReader:
     key: int
-    peek: bool = True
     sleep: float = 0.1
     drop_if_behind: bool = True
     target_channels: Optional[Set[int]] = None
@@ -104,6 +103,9 @@ class WinShmReader:
         self._seg_size = None
         self._read_offset_local = None
 
+        # 最新ブロックの読出し済み管理
+        self._consumed_latest_sequence = None
+
     def __enter__(self):
         shmid = self._shmget(self.key, 0, 0)
         if shmid < 0:
@@ -124,14 +126,22 @@ class WinShmReader:
         self._ring_base = addr + shm_struct_size
 
         self._payload_max = max(0, int(self._seg_size) - int(shm_struct_size)) if self._seg_size else DEFAULT_MAX_PAYLOAD
-        
-        # Read-Only対応: 共有メモリ上のread_pointer(0)は参照せず、最新のwrite_pointer位置から開始
+
+        # 初回起動時のみ、できるだけ最新の書き込み位置を読出し位置として設定する。
         ring_cap = int(self._shm_header_p[0].ring_capacity)
-        if ring_cap > 0:
-            self._read_offset_local = int(self._shm_header_p[0].write_pointer) % ring_cap
+        write_offset = int(self._shm_header_p[0].write_pointer)
+
+        if ring_cap > 0 and 0 <= write_offset <= ring_cap:
+            self._read_offset_local = write_offset
         else:
             self._read_offset_local = 0
-            
+
+        ## 起動時点のカウンタを基準値として保存
+        current_sequence = int(self._shm_header_p[0].sequence_counter)
+
+        self._saved_sequence = current_sequence
+        self._consumed_latest_sequence = current_sequence
+        
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -142,17 +152,19 @@ class WinShmReader:
             self._addr = None
 
     def _reset_sync(self, ring_capacity: int):
-        write_offset = int(self._shm_header_p[0].write_pointer)
-
-        if ring_capacity > 0:
-            write_offset %= ring_capacity
+        latest_offset = int(self._shm_header_p[0].latest_pointer)
+        if ring_capacity > 0 and 0 <= latest_offset <= ring_capacity:
+            pass
         else:
-            write_offset = 0
+            latest_offset = 0
 
-        # Read-Only対応: 共有メモリのread_pointerではなく、
-        # 最新のwrite_pointerへ同期する。
-        self._read_offset_local = write_offset
-        self._saved_sequence = int(self._shm_header_p[0].sequence_counter)
+        self._read_offset_local = latest_offset
+
+        #self._saved_sequence = int(self._shm_header_p[0].sequence_counter)
+        current_sequence = int(self._shm_header_p[0].sequence_counter)
+        self._saved_sequence = current_sequence
+        self._consumed_latest_sequence = current_sequence
+
         self._eobsize_mode = None
         self._eobsize_count = 0
         self._invalid_streak = 0
@@ -161,13 +173,6 @@ class WinShmReader:
         # 次の実ブロックを通常の読出し経路で取得する。
 
     def _advance(self, current_read_offset: int, ring_capacity: int, step_bytes: int):
-        # Native WIN semantics:
-        #
-        #     p += block_len;
-        #     if (p > pl)
-        #         p = 0;
-        #
-        # The block itself is never split at pl.
         next_offset = int(current_read_offset) + int(step_bytes)
 
         if next_offset > int(ring_capacity):
@@ -191,22 +196,21 @@ class WinShmReader:
 
         wait_loops = 0
 
+        intl_counter = 0
         while True:
-            raw_write_pointer = int(self._shm_header_p[0].write_pointer)
+
+            raw_latest_pointer = int(self._shm_header_p[0].latest_pointer)
             ring_capacity = int(self._shm_header_p[0].ring_capacity)
 
             if ring_capacity <= 0 or ring_capacity > getattr(self, "_payload_max", 0):
                 time.sleep(self.sleep)
                 continue
 
-            # write_pointer is a logical WIN pointer.  It is allowed to
-            # become zero after a block has physically extended beyond
-            # ring_capacity (pl).
-            if raw_write_pointer < 0 or raw_write_pointer > ring_capacity:
+            if raw_latest_pointer < 0 or raw_latest_pointer > ring_capacity:
                 self._reset_sync(ring_capacity)
                 continue
 
-            write_offset = raw_write_pointer
+            latest_offset = raw_latest_pointer
 
             current_sequence = int(self._shm_header_p[0].sequence_counter)
             sequence_delta = (
@@ -217,47 +221,47 @@ class WinShmReader:
                 self._reset_sync(ring_capacity)
                 continue
 
-            raw_read_pointer = int(self._shm_header_p[0].read_pointer)
-            if raw_read_pointer in INVALID_READ_POINTERS:
+            #raw_latest_pointer = int(self._shm_header_p[0].latest_pointer)
+            if raw_latest_pointer in INVALID_LATEST_POINTERS:
                 time.sleep(0.2)
                 continue
 
-            # Read-Only対応: 常にローカル変数で保持している読み出し位置を使用
             read_offset = int(self._read_offset_local)
 
             if read_offset < 0 or read_offset > ring_capacity:
                 self._reset_sync(ring_capacity)
                 continue
 
-            # Calculate the physically available byte span.
-            #
-            # If write_offset < read_offset, the writer has crossed pl:
-            #
-            #     [read_offset ... payload_end] [0 ... write_offset]
-            #
-            # The first part is NOT wrapped at ring_capacity.
-            if read_offset == write_offset:
-                if sequence_delta == 0:
+            if read_offset == latest_offset:
+                #if sequence_delta == 0:
+                #    time.sleep(self.sleep)
+                #    continue
+                #unread_bytes = getattr(self, "_payload_max", 0) - read_offset
+                if (sequence_delta == 0 and self._consumed_latest_sequence == current_sequence):
                     time.sleep(self.sleep)
                     continue
 
-                # The pointer is identical but the sequence changed.
-                # This can only be treated as non-empty after a completed
-                # write; the physical tail is the possible unread region.
                 unread_bytes = getattr(self, "_payload_max", 0) - read_offset
 
-            elif write_offset > read_offset:
-                unread_bytes = write_offset - read_offset
+            elif sequence_delta == 0:
+                # 新しいブロックが書き込まれていない状態で
+                # read_offset > latest_offset なら、折り返しではない。
+                # リングバッファ終端を越えた直後もここで待機する。
+                time.sleep(self.sleep)
+                continue
+
+            elif latest_offset > read_offset:
+                unread_bytes = latest_offset - read_offset
 
             else:
                 unread_bytes = (
                     getattr(self, "_payload_max", 0)
                     - read_offset
-                    + write_offset
+                    + latest_offset
                 )
 
             if self.drop_if_behind and unread_bytes > int(ring_capacity * UNREAD_DROP_RATIO):
-                self._read_offset_local = write_offset
+                self._read_offset_local = latest_offset
                 self._saved_sequence = current_sequence
                 continue
 
@@ -342,6 +346,19 @@ class WinShmReader:
                 self._invalid_streak += 1
                 continue
 
+            
+            # 読み出し中にWriterが別ブロックを書き込んでいないか確認
+            sequence_after = int(
+                self._shm_header_p[0].sequence_counter
+            )
+
+            if sequence_after != current_sequence:
+                # 読み出し中に書き込みが完了したため、
+                # 今回のデータは採用せず最新位置へ同期する。
+                self._reset_sync(ring_capacity)
+                continue
+
+
             try:
                 tail_size = int.from_bytes(block_bytes[-4:], byteorder='big') if block_size >= 4 else 0
                 tail_matches = (tail_size == block_size)
@@ -370,8 +387,22 @@ class WinShmReader:
                     else:
                         self._eobsize_count = 0
 
+            # 最新ブロックを読み出した場合、そのsequenceを消費済みとして記録
+            if read_offset == latest_offset:
+                self._consumed_latest_sequence = current_sequence
+
+            # Debug
+            #intl_counter += 1
+            #print(f"WinShmReader: COUNT={intl_counter}, latest_pointer={int(self._shm_header_p[0].latest_pointer)}, write_pointer={int(self._shm_header_p[0].write_pointer)}, sequence_counter={int(self._shm_header_p[0].sequence_counter)}, read_offset_local={int(self._read_offset_local)}, saved_sequence={int(self._saved_sequence)}, eobsize_mode={self._eobsize_mode}, eobsize_count={self._eobsize_count}, invalid_streak={self._invalid_streak}")
+            #print(
+            #    f"ADVANCE before: "
+            #    f"read={read_offset}, "
+            #    f"size={block_size}, "
+            #    f"capacity={ring_capacity}"
+            #)
             # 生ブロック切り出し成功時：読出し位置を進めて生バイナリを返却
             self._advance(read_offset, ring_capacity, block_size)
+            #print(f"ADVANCE after: read={self._read_offset_local}")
             self._saved_sequence = current_sequence
             self._invalid_streak = 0
 

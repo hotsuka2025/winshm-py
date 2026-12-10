@@ -164,7 +164,6 @@ def main() -> int:
     try:
         with WinShmReader(
             key=args.shm_key,
-            peek=True,
             sleep=args.sleep,
             target_channels=target_channels,
         ) as reader:

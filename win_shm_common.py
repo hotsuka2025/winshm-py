@@ -17,17 +17,35 @@ DEFAULT_SHM_PERMS = 0o666
 
 # Header & Buffer Bitmasks / Special Values
 UINT64_MASK = 0xFFFFFFFFFFFFFFFF
-INVALID_READ_POINTERS = (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+INVALID_LATEST_POINTERS = (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
 DEFAULT_LOGICAL_FILL_RATIO = 0.9
 
 
+# 互換性向上のため、追加 ------------------------------------
+MAX_REMAIN_SHM = 10_000_000  #どうやら最大値も決めているっぽい
+
+class _ShmLayout(ctypes.Structure):
+    """Native WIN struct Shm layout, including trailing padding."""
+
+    _fields_ = [
+        ("write_pointer", ctypes.c_ulong),
+        ("ring_capacity", ctypes.c_ulong),
+        ("latest_pointer", ctypes.c_ulong),   # latest data とみるべき
+        ("sequence_counter", ctypes.c_ulong),
+        ("data", ctypes.c_uint8 * 1),
+    ]
+
+NATIVE_SHM_STRUCT_SIZE = ctypes.sizeof(_ShmLayout)
+# ---------------------------------------------------------
+
+# 共有メモリ構造の最初の実装、まだ使ってるから消さない
 class _ShmHeader(ctypes.Structure):
     """WIN shared-memory ring buffer header layout."""
 
     _fields_ = [
         ("write_pointer", ctypes.c_ulong),    # logical write offset
         ("ring_capacity", ctypes.c_ulong),    # last valid logical offset
-        ("read_pointer", ctypes.c_ulong),     # logical read offset
+        ("latest_pointer", ctypes.c_ulong),     # logical latest data offset
         ("sequence_counter", ctypes.c_ulong), # packet counter
     ]
 

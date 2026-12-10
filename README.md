@@ -13,23 +13,24 @@ The WIN-System is a multi-channel seismic waveform processing system that has lo
 The primary purpose of this project is to provide **Python-based access to WIN shared memory**. The shared-memory reader and writer are the core functionality of the library. This project does not aim to replace the entire WIN system with Python. Instead, it is intended to improve compatibility with real-time processing using Python and to lower the barrier to using the WIN system for learning and educational purposes.
 
 
-For experimental purposes, the repository also includes utilities for sending WIN blocks over MQTT and recording WIN blocks to files. These are not part of the core library, but are provided as **experimental utilities** for testing data transport and storage paths using the core functionality. The MQTT utilities do not aim to be compatible with `raw2mq` / `mq2raw` of the original WIN-System.
+For experimental purposes, the repository also includes utilities for sending WIN blocks over MQTT, receiving WIN data over UDP, and recording WIN blocks to files. These are not part of the core library, but are provided as **experimental utilities** for testing data transport and storage paths using the core functionality. The MQTT utilities do not aim to be compatible with `raw2mq` / `mq2raw` of the original WIN-System.
 
 ## Key Features
 
 - **Standard Python Implementation**: Communicates directly with Linux shared memory (IPC) without existing WIN binary dependencies or wrapper scripts.
-- **Bi-directional Shared Memory I/O**: Supports both reading (`win_shm_reader.py` / `pyshmin.py`) and writing (`win_shm_writer.py` / `pyshmout.py`) WIN format data packets.
+- **Bi-directional Shared Memory I/O**: Supports both reading (`win_shm_reader.py` / `pyshmout.py`) and writing (`win_shm_writer.py` / `pyshmin.py`) WIN format data packets.
 - **Low-Latency IPC**: Can be used for real-time waveform streaming and evaluation environments for AI phase-picking models.
 - **Compatibility with the Original WIN-System**: Supports the shared memory structures and packet format of the original WIN-System.
 - **Experimental MQTT Transport**: `win_shm_mqtt_pub.py` / `win_shm_mqtt_sub.py` can transfer WIN blocks between shared-memory segments via an MQTT broker.
+- **Experimental UDP Reception**: `win_udp_recv.py` receives WIN UDP packets and writes the received data to shared memory.
 - **Experimental File Recording**: `win_shm_recorder.py` can record WIN blocks from shared memory into minute-based WIN files.
 
 ## Repository Structure
 
 ### Core shared-memory functionality
 
-- `win_shm_reader.py` / `pyshmin.py`: Shared memory reader components for streaming WIN packets from IPC segments.
-- `win_shm_writer.py` / `pyshmout.py`: Shared memory writer components for injecting WIN packets into IPC segments.
+- `win_shm_reader.py` / `pyshmout.py`: Shared memory reader components for streaming WIN packets from IPC segments.
+- `win_shm_writer.py` / `pyshmin.py`: Shared memory writer components for injecting WIN packets into IPC segments.
 - `win_shm_common.py`: Shared memory structure definitions and common IPC utilities.
 - `win_packet.py`: WIN packet structures, encoding, and decoding functions.
 
@@ -37,16 +38,18 @@ For experimental purposes, the repository also includes utilities for sending WI
 
 - `win_shm_mqtt_pub.py`: Reads raw WIN blocks from shared memory and publishes them to an MQTT topic.
 - `win_shm_mqtt_sub.py`: Subscribes to an MQTT topic and writes received WIN blocks to shared memory.
+- `win_udp_recv.py`: Receives WIN UDP packets and writes the received data to shared memory.
 - `win_shm_recorder.py`: Reads WIN blocks from shared memory and records them as minute-based WIN files.
 - `win_file.py`: WIN file writing utilities used by the recorder.
 - `win_shm_obspy.py`: A sample program that reads WIN blocks from shared memory, feeds them into an ObsPy Stream, and processes the waveform data.
 
-The MQTT and file-recording utilities are separated from the core shared-memory implementation. They are intended primarily for experiments, testing, and demonstrating example data paths.
+The MQTT, UDP reception, and file-recording utilities are separated from the core shared-memory implementation. They are intended primarily for experiments, testing, and demonstrating example data paths.
 
 ## Requirements
 
 - **OS**: Linux / Ubuntu (System V shared memory IPC required)
 - **Python**: 3.10+ (tested on Python 3.12)
+- **NumPy**: Required for waveform data processing.
 - **MQTT utilities**: `paho-mqtt` is required when using the MQTT functionality.
 - **MQTT broker**: An MQTT broker such as Mosquitto is required for MQTT experiments.
 
@@ -58,19 +61,21 @@ The MQTT and file-recording utilities are separated from the core shared-memory 
 from win_shm_reader import WinShmReader
 
 # Attach to WIN shared memory segment
-reader = WinShmReader(shm_id=1)
-for packet in reader.read_packets():
-    print(packet)
+with WinShmReader(key=11) as reader:
+    for block in reader.iter_blocks():
+        print(block)
 ```
 
 ### Writing to Shared Memory
 
 ```python
-from win_shm_writer import WinShmWriter
+from win_shm_writer import WinShmWriter, ShmConfig
 
-# Attach and write packet to WIN shared memory segment
-writer = WinShmWriter(shm_id=1)
-writer.write_packet(raw_packet_bytes)
+# Attach and write a WIN block to shared memory
+config = ShmConfig(key=11)
+
+with WinShmWriter(config) as writer:
+    writer.write_block(raw_block_bytes)
 ```
 
 ### Using with ObsPy
@@ -94,7 +99,6 @@ CHANNELS = {0x0101, 0x0102}  # WIN channel IDs to read
 
 with WinShmReader(
     key=SHM_KEY,
-    peek=True,
     target_channels=CHANNELS,
 ) as reader:
 
@@ -126,7 +130,6 @@ The resulting `Stream` can be used with ObsPy's waveform-processing functions, i
 **Notes:**
 
 - Replace `SHM_KEY` and `CHANNELS` with the shared-memory key and channel IDs used in your system.
-- The example uses `peek=True` to avoid updating the shared-memory read pointer. See the reader implementation and its options when choosing settings for concurrent readers.
 - Ensure that the WIN timestamp is interpreted in the correct time zone when assigning `trace.stats.starttime`. `UTCDateTime` interprets a naive Python `datetime` as UTC.
 - This example creates a new `Stream` for each block. For continuous processing, maintain a buffer and append incoming data while accounting for gaps, overlaps, and sampling-rate changes.
 
@@ -139,13 +142,13 @@ The resulting `Stream` can be used with ObsPy's waveform-processing functions, i
 For example, a WIN text format data stream can be piped directly into `pyshmin`:
 
 ```bash
-cat waveform.txt | python pyshmin.py --shm-key 15
+cat waveform.txt | python pyshmin.py 15
 ```
 
 The WIN text format consists of time information followed by sample data for each channel.
 
 ```text
-2026 09 28 12 00 00 2
+26 09 28 12 00 00 2
 0101 100 0.123 0.125 0.121 ...
 0102 100 0.456 0.452 0.459 ...
 ```
@@ -153,7 +156,7 @@ The WIN text format consists of time information followed by sample data for eac
 When creating a new shared memory segment, its size can be specified:
 
 ```bash
-cat waveform.txt | python pyshmin.py --shm-key 15 --shm-size 10
+cat waveform.txt | python pyshmin.py 15 --shm-size 10
 ```
 
 #### `pyshmout` — Read WIN data from shared memory
@@ -163,25 +166,25 @@ cat waveform.txt | python pyshmin.py --shm-key 15 --shm-size 10
 For example, a specific channels can be selected:
 
 ```bash
-python pyshmout.py --shm-key 15 -c 0101,0102,0103
+python pyshmout.py 15 -c 0101,0102,0103
 ```
 
 The WIN data can also be output as text:
 
 ```bash
-python pyshmout.py --shm-key 15 -c 0101 -t
+python pyshmout.py 15 -c 0101 -t
 ```
 
 The `--plot` option provides a real-time terminal display of up to three channels:
 
 ```bash
-python pyshmout.py --shm-key 15 --plot 0101,0102,0103
+python pyshmout.py 15 --plot 0101,0102,0103
 ```
 
-In --plot mode, you can select the decimation method used for waveform display from last, mean, rms, and p2p. This can be used to check in real time from the terminal whether waveform data is being properly written to shared memory.
+In --plot mode, you can select the aggregation metric used for waveform display: last, mean, rms, or p2p. This can be used to check in real time from the terminal whether waveform data is being properly written to shared memory.
 
 ```bash
-python pyshmout.py --shm-key 15 --plot 0101 --plot-metric rms
+python pyshmout.py 15 --plot 0101 --plot-metric rms
 ```
 
 
@@ -237,6 +240,29 @@ python win_shm_mqtt_sub.py \
 
 The publisher sends raw WIN blocks as MQTT payloads, and the subscriber writes the received payloads directly into the destination WIN shared-memory segment.
 
+### UDP Reception
+
+`win_udp_recv.py` is an experimental utility that receives WIN UDP packets and writes the received data to System V shared memory.
+
+The receiver monitors UDP packet sequence numbers and logs possible packet loss, duplicate packets, and out-of-order packets.
+
+The receiver currently supports the new WIN UDP packet format (`0xA0`). It can process multiple data blocks contained in a single UDP datagram.
+
+The script operates in receive-only mode and does not send any UDP packets, including acknowledgements or retransmission requests.
+
+Example:
+
+```bash
+python win_udp_recv.py \
+    --port 12345 \
+    --shm-key 15 \
+    --shm-size 100
+```
+
+The `--shm-size` option specifies the shared-memory size in decimal kilobytes (1 KB = 1,000 bytes). Use `--dry-run` to test packet reception without writing to shared memory.
+
+Basic operation has been verified using the WIN-System's `sendt_raw` command as a UDP data source. The received data was successfully written to shared memory and confirmed using `winshm_view`.
+
 ### File Recording
 
 `win_shm_recorder.py` is a simple experimental recorder for writing WIN blocks from shared memory to minute-based WIN files.
@@ -247,7 +273,7 @@ python win_shm_recorder.py \
     --output-dir ./win-data
 ```
 
-By default, the recorder uses a short polling interval and skips ahead to the current write position if the reader falls behind in the ring buffer. Use `--no-drop-if-behind` to disable this behavior.
+By default, the recorder monitors shared memory at a short polling interval. If the reader falls behind and the unread data exceeds the configured threshold, it skips ahead to the position of the latest data block. Use `--no-drop-if-behind` to disable this behavior.
 
 These utilities are intended for experiments and testing of communication and storage paths centered around WIN shared memory. They do not replace the core shared-memory reader/writer functionality.
 
