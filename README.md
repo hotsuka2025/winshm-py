@@ -8,7 +8,7 @@ It enables direct reading and writing of WIN-format time-series seismic data to/
 
 ## Overview
 
-The WIN-System is a multi-channel seismic waveform processing system that has long been widely used in seismic observation networks in Japan. While traditional tools have centered on C-based utilities for shared memory access, `winshm-py` provides a native Python implementation for low-latency IPC stream processing.
+The WIN system is a multi-channel seismic waveform data processing system that has been widely used as a standard in Japanese seismic observation networks for many years. Traditionally, access to shared memory has been primarily handled by a suite of C-based tools. The `winshm-py` library enables Python applications to read and write WIN data in real time through the WIN system's shared memory.
 
 The primary purpose of this project is to provide **Python-based access to WIN shared memory**. The shared-memory reader and writer are the core functionality of the library. This project does not aim to replace the entire WIN system with Python. Instead, it is intended to improve compatibility with real-time processing using Python and to lower the barrier to using the WIN system for learning and educational purposes.
 
@@ -19,7 +19,6 @@ For experimental purposes, the repository also includes utilities for sending WI
 
 - **Standard Python Implementation**: Communicates directly with Linux shared memory (IPC) without existing WIN binary dependencies or wrapper scripts.
 - **Bi-directional Shared Memory I/O**: Supports both reading (`win_shm_reader.py` / `pyshmout.py`) and writing (`win_shm_writer.py` / `pyshmin.py`) WIN format data packets.
-- **Low-Latency IPC**: Can be used for real-time waveform streaming and evaluation environments for AI phase-picking models.
 - **Compatibility with the Original WIN-System**: Supports the shared memory structures and packet format of the original WIN-System.
 - **Experimental MQTT Transport**: `win_shm_mqtt_pub.py` / `win_shm_mqtt_sub.py` can transfer WIN blocks between shared-memory segments via an MQTT broker.
 - **Experimental UDP Reception**: `win_udp_recv.py` receives WIN UDP packets and writes the received data to shared memory.

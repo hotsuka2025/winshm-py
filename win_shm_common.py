@@ -21,24 +21,21 @@ INVALID_LATEST_POINTERS = (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
 DEFAULT_LOGICAL_FILL_RATIO = 0.9
 
 
-# 互換性向上のため、追加 ------------------------------------
-MAX_REMAIN_SHM = 10_000_000  #どうやら最大値も決めているっぽい
-
-class _ShmLayout(ctypes.Structure):
-    """Native WIN struct Shm layout, including trailing padding."""
-
-    _fields_ = [
-        ("write_pointer", ctypes.c_ulong),
-        ("ring_capacity", ctypes.c_ulong),
-        ("latest_pointer", ctypes.c_ulong),   # latest data とみるべき
-        ("sequence_counter", ctypes.c_ulong),
-        ("data", ctypes.c_uint8 * 1),
-    ]
-
-NATIVE_SHM_STRUCT_SIZE = ctypes.sizeof(_ShmLayout)
+# 互換性確認のため、追加 ------------------------------------
+#class _ShmLayout(ctypes.Structure):
+#    """Native WIN struct Shm layout, including trailing padding."""
+#
+#    _fields_ = [
+#        ("write_pointer", ctypes.c_ulong),
+#        ("ring_capacity", ctypes.c_ulong),
+#        ("latest_pointer", ctypes.c_ulong),   # latest data とみるべき
+#        ("sequence_counter", ctypes.c_ulong),
+#        ("data", ctypes.c_uint8 * 1),
+#    ]
+#
+#NATIVE_SHM_STRUCT_SIZE = ctypes.sizeof(_ShmLayout)
 # ---------------------------------------------------------
-
-# 共有メモリ構造の最初の実装、まだ使ってるから消さない
+# 共有メモリ構造体（データ含まず）
 class _ShmHeader(ctypes.Structure):
     """WIN shared-memory ring buffer header layout."""
 
@@ -48,7 +45,9 @@ class _ShmHeader(ctypes.Structure):
         ("latest_pointer", ctypes.c_ulong),     # logical latest data offset
         ("sequence_counter", ctypes.c_ulong), # packet counter
     ]
-
+# Native WIN struct Shm size, including data[1] and tail padding.
+NATIVE_SHM_STRUCT_SIZE = ctypes.sizeof(ctypes.c_ulong * 4) + ctypes.sizeof(ctypes.c_ulong) - 1
+MAX_REMAIN_SHM = 10_000_000  #どうやら最大値も決めているっぽい
 
 def get_libc() -> ctypes.CDLL:
     """Load system C library."""
