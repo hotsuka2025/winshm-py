@@ -6,6 +6,11 @@ English | [日本語](README_ja.md)
 
 It enables direct reading and writing of WIN-format time-series seismic data to/from shared memory segments without relying on external C binaries or sub-processes.
 
+This README provides a brief usage guide for `winshm-py`.
+For a detailed description of the tool, see:
+
+- Otsuka, H., _A Python Implementation of a Shared-Memory I/O Interface for the WIN System_, Technical Research Report, Earthquake Research Institute, University of Tokyo, _submitted_.
+
 ## Overview
 
 The WIN system is a multi-channel seismic waveform data processing system that has been widely used as a standard in Japanese seismic observation networks for many years. Traditionally, access to shared memory has been primarily handled by a suite of C-based tools. The `winshm-py` library enables Python applications to read and write WIN data in real time through the WIN system's shared memory.
